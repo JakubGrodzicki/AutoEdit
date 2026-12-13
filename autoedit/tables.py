@@ -8,6 +8,7 @@ from pathlib import Path
 
 import openpyxl
 
+from .i18n import tr
 from .models import Line
 from .normalize import classify, normalize
 
@@ -42,8 +43,7 @@ def _rows(path: Path) -> list[list[str]]:
         wb.close()
         return rows
     if path.suffix.lower() in (".xls", ".xlsb", ".ods", ".numbers"):
-        raise ValueError(f"Format {path.suffix} nie jest obsługiwany ({path.name}). "
-                         "Zapisz arkusz jako .xlsx albo .csv.")
+        raise ValueError(tr("tables.format", ext=path.suffix, name=path.name))
     raw = path.read_bytes()
     try:
         text = raw.decode("utf-8-sig")
@@ -138,7 +138,7 @@ def split_workbook(src: str | Path, out_dir: str | Path) -> list[Path]:
     return out
 
 
-ROLE_LABEL ={"npc": "NPC", "main": "MC"}
+ROLE_LABEL = {"npc": "NPC", "main": "MC"}
 
 
 def select_role(lines: list[Line], who: str | None) -> list[Line]:
@@ -148,8 +148,7 @@ def select_role(lines: list[Line], who: str | None) -> list[Line]:
         return lines
     keep = [ln for ln in lines if ln.is_main == (who == "main")]
     if not keep:
-        raise ValueError("Arkusz nie ma kwestii oznaczonych jako MC (kolumna Czy MC = TAK)." if who == "main"
-                         else "Wszystkie kwestie arkusza są oznaczone jako MC (kolumna Czy MC = TAK).")
+        raise ValueError(tr("tables.no_main" if who == "main" else "tables.all_main"))
     return [replace(ln, idx=i) for i, ln in enumerate(keep)]
 
 

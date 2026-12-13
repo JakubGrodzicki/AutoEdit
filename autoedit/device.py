@@ -11,6 +11,8 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
+from .i18n import tr
+
 WHISPER, TORCH = "whisper", "torch"
 MIN_VRAM_TORCH_MB = 3000  # wav2vec2-large: ok. 1,3 GB wag + aktywacje
 MIN_VRAM_FLOAT16_MB = 6000  # Whisper large-v3 float16 (ok. 3 GB) obok wav2vec2; poniżej int8
@@ -27,7 +29,7 @@ def on_warning(fn) -> None:
 
 
 def warn(msg: str) -> None:
-    text = f"UWAGA: {msg}"
+    text = tr("dev.warning", msg=msg)
     if not _listeners:  # bez odbiorcy (skrypty, instalator) na stderr; z odbiorcą tylko raz, w logu
         print(text, file=sys.stderr, flush=True)
     for fn in _listeners:
@@ -87,18 +89,18 @@ def cuda_problem() -> str | None:
     try:
         import torch
         if not torch.cuda.is_available():
-            return "nie wykryto karty NVIDIA z działającym sterownikiem CUDA"
+            return tr("dev.no_cuda")
     except Exception as e:
-        return f"PyTorch z CUDA niedostępny ({e})"
+        return tr("dev.torch_cuda", e=e)
     try:
         import ctranslate2
         if ctranslate2.get_cuda_device_count() < 1:
-            return "CTranslate2 nie widzi karty NVIDIA"
+            return tr("dev.ct2_no_gpu")
     except Exception as e:
-        return f"CTranslate2 nie widzi CUDA ({e})"
+        return tr("dev.ct2_no_cuda", e=e)
     for dll in ("cublas64_12.dll", "cudnn64_9.dll"):
         if not _can_load(dll):
-            return f"brak biblioteki {dll} (uruchom ponownie install.bat)"
+            return tr("dev.missing_dll", dll=dll)
     return None
 
 
@@ -136,11 +138,12 @@ def _env_cpu() -> bool:
 def _cpu_reason() -> str | None:
     """Powód, dla którego oba etapy idą na CPU (wspólny dla Whispera i PyTorch)."""
     if _env_cpu():
-        return "wymuszono CPU (AUTOEDIT_DEVICE=cpu)"
+        return tr("dev.forced_cpu")
     return cuda_problem()
 
 
-SLOW = "Przetwarzanie na CPU będzie znacznie wolniejsze (nagranie godzinne to nawet kilka godzin)."
+def _slow() -> str:
+    return tr("dev.slow")
 
 
 @lru_cache(maxsize=None)
@@ -150,7 +153,7 @@ def whisper_device() -> str:
         return "cpu"  # ostrzeżenie padło już w force_cpu
     reason = _cpu_reason()
     if reason:
-        _warn_once("common", f"{reason}. {SLOW}")
+        _warn_once("common", f"{reason}. {_slow()}")
         return "cpu"
     return "cuda"
 
@@ -162,20 +165,19 @@ def torch_device() -> str:
         return "cpu"
     reason = _cpu_reason()
     if reason:
-        _warn_once("common", f"{reason}. {SLOW}")
+        _warn_once("common", f"{reason}. {_slow()}")
         return "cpu"
     info = gpu_info()
     if info is None:
-        _warn_once("torch", "nie udało się odczytać parametrów karty, wyrównanie na CPU (wolniej).")
+        _warn_once("torch", tr("dev.no_props"))
         return "cpu"
     name, cc, vram = info
     lo = _torch_min_arch()
     if lo is not None and cc < lo:
-        _warn_once("torch", f"karta {name} (sm_{cc[0]}{cc[1]}) jest za stara dla PyTorch (wymaga sm_{lo[0]}{lo[1]} "
-                            "lub nowszej). Transkrypcja zostaje na GPU, wyrównanie idzie na CPU (wolniej).")
+        _warn_once("torch", tr("dev.too_old", name=name, cc=f"{cc[0]}{cc[1]}", lo=f"{lo[0]}{lo[1]}"))
         return "cpu"
     if vram < MIN_VRAM_TORCH_MB:
-        _warn_once("torch", f"karta {name} ma tylko {vram} MB pamięci. Wyrównanie idzie na CPU (wolniej).")
+        _warn_once("torch", tr("dev.low_vram", name=name, vram=vram))
         return "cpu"
     return "cuda"
 
@@ -202,10 +204,9 @@ def whisper_compute_type(device: str) -> str:
 
 def force_cpu(reason: str, which: tuple[str, ...] = (WHISPER, TORCH)) -> None:
     """Przełącza wskazane etapy na CPU po błędzie CUDA w trakcie działania."""
-    what = {WHISPER: "transkrypcję", TORCH: "wyrównanie"}
+    what = {WHISPER: tr("dev.what_whisper"), TORCH: tr("dev.what_torch")}
     reason = reason.split(". ")[0][:160]  # komunikaty CUDA bywają na pół ekranu; pierwsze zdanie wystarcza
-    warn(f"błąd CUDA w trakcie pracy ({reason}). Przełączam {' i '.join(what[w] for w in which)} na CPU, "
-         "będzie znacznie wolniej.")
+    warn(tr("dev.cuda_error", reason=reason, what=tr("dev.and").join(what[w] for w in which)))
     for w in which:
         _forced[w] = True
     whisper_device.cache_clear()

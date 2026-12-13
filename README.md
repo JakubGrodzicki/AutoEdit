@@ -1,3 +1,5 @@
+[English](README.en.md)
+
 # AutoEdit
 
 Automatyczne cięcie długich sesji nagraniowych dubbingu na pojedyncze pliki kwestii.
@@ -116,6 +118,14 @@ W folderze wyniku widać tylko pliki WAV. Pliki robocze (`project.json`, `meta.j
 w ukrytym podfolderze `.autoedit`; `raport.xlsx` pokazuje status, powody i listę kandydatów dla każdej kwestii. „Wczytaj projekt”
 w GUI wskazuje folder wyniku. Starsze projekty z plikami wprost w folderze też się wczytają, a przy ponownym przetworzeniu
 ich pliki trafiają do `.autoedit`. Ponowne przetworzenie unieważnia zapisane decyzje (ich kopia to `decisions.old.json`).
+
+## Język interfejsu
+
+GUI jest po polsku i po angielsku. Przy pierwszym uruchomieniu język wynika z języka wyświetlania Windows (polski daje
+polski, każdy inny angielski). Zmienia się go w menu **Język / Language** w oknie głównym, a zmiana działa po ponownym
+uruchomieniu programu. Log przetwarzania i komunikaty w oknie „Nowy projekt” idą za tym samym ustawieniem. W linii poleceń
+język ustawia zmienna `AUTOEDIT_LANG=pl` albo `en` (bez niej obowiązuje język Windows). Powody przy kwestiach,
+`raport.xlsx` i samo rozpoznawanie mowy zostają po polsku.
 
 ## Testy
 

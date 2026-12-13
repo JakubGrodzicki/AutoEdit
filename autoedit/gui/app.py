@@ -7,20 +7,19 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QActionGroup, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
                                QWidget)
 
-from .. import export, pipeline, tables
+from .. import export, i18n, pipeline, tables
+from ..i18n import tr
 from ..models import Candidate, LineResult
 from .player import Player
 from .waveform import Waveform
 
 ROOT = Path(__file__).resolve().parents[2]
-STATE_LABEL = {"accepted": "✓ zatwierdzona", "rejected": "✗ odrzucona", "pending": "? do przeglądu",
-               "none": "— nie znaleziono"}
 STATE_COLOR = {"accepted": QColor(200, 235, 200), "rejected": QColor(235, 200, 200),
                "pending": QColor(250, 240, 195), "none": QColor(225, 225, 225)}
 TEXT_COLOR = QColor(25, 25, 25)  # jasne tła wierszy wymagają ciemnego tekstu także w ciemnym motywie
@@ -30,41 +29,56 @@ def bounds(c: Candidate) -> tuple[float, float]:
     return c.refined if c.refined else (c.start, c.end)
 
 
+def state_label(state: str) -> str:
+    return tr(f"state.{state}")
+
+
+# komunikaty export.export_selected (zapisywane po polsku) -> klucze tłumaczeń do okna eksportu
+_EXPORT_NOTES = {"ok": "export.note_ok", "zmieniono znaki niedozwolone w nazwie": "export.note_renamed",
+                 "plik istnieje, pominięto": "export.note_exists",
+                 "pusta lub zduplikowana nazwa, pominięto": "export.note_bad_name"}
+
+
+def export_note(note: str) -> str:
+    key = _EXPORT_NOTES.get(note)
+    return tr(key) if key else note
+
+
 class NewProjectDialog(QDialog):
     """Wybór sesji, tabel i folderu wyjściowego, potem przetwarzanie silnikiem w osobnym procesie."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Nowy projekt")
+        self.setWindowTitle(tr("new.title"))
         self.resize(720, 460)
         self.audio, self.out = QLineEdit(), QLineEdit()
         self.tables = QLineEdit()
         form = QFormLayout()
-        for label, edit, fn in (("Nagranie sesji", self.audio, self.pick_audio),
-                                ("Tabele (xlsx/csv)", self.tables, self.pick_tables),
-                                ("Folder wynikowy", self.out, self.pick_out)):
+        for label, edit, fn in ((tr("new.audio"), self.audio, self.pick_audio),
+                                (tr("new.tables"), self.tables, self.pick_tables),
+                                (tr("new.out"), self.out, self.pick_out)):
             row = QHBoxLayout()
             row.addWidget(edit)
-            b = QPushButton("Wybierz…")
+            b = QPushButton(tr("common.browse"))
             b.clicked.connect(fn)
             row.addWidget(b)
             if edit is self.tables:
                 split_btn = QToolButton()
                 split_btn.setText("✕")
-                split_btn.setToolTip("Rozbij arkusz")
+                split_btn.setToolTip(tr("new.split_tip"))
                 split_btn.setFixedSize(b.sizeHint().height(), b.sizeHint().height())
                 split_btn.clicked.connect(self.split_sheet)
                 row.addWidget(split_btn)
             form.addRow(label, row)
         self.who = QComboBox()  # kwestie drugiego aktora z tego samego arkusza nie biorą udziału w dopasowaniu
-        self.who.addItem("NPC (Czy MC = NIE)", "npc")
-        self.who.addItem("Głównego bohatera (Czy MC = TAK)", "main")
+        self.who.addItem(tr("new.who_npc"), "npc")
+        self.who.addItem(tr("new.who_main"), "main")
         self.who.setCurrentIndex(max(0, self.who.findData(QSettings("AutoEdit", "AutoEdit").value("who", "npc"))))
-        form.addRow("Nagranie aktora", self.who)
+        form.addRow(tr("new.who"), self.who)
         self.log = QPlainTextEdit(readOnly=True)
-        self.run_btn = QPushButton("Uruchom przetwarzanie")
+        self.run_btn = QPushButton(tr("new.run"))
         self.run_btn.clicked.connect(self.start)
-        self.close_btn = QPushButton("Zamknij")
+        self.close_btn = QPushButton(tr("common.close"))
         self.close_btn.clicked.connect(self.reject)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
@@ -78,60 +92,57 @@ class NewProjectDialog(QDialog):
         self.result_dir: Path | None = None
 
     def pick_audio(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Nagranie sesji", "", "Audio (*.wav *.w64 *.flac *.mp3 *.m4a)")
+        f, _ = QFileDialog.getOpenFileName(self, tr("new.audio"), "",
+                                           f"{tr('new.audio_filter')} (*.wav *.w64 *.flac *.mp3 *.m4a)")
         if f:
             self.audio.setText(f)
 
     def pick_tables(self) -> None:
-        fs, _ = QFileDialog.getOpenFileNames(self, "Tabele z kwestiami", "", "Tabele (*.xlsx *.xlsm *.csv)")
+        fs, _ = QFileDialog.getOpenFileNames(self, tr("new.tables_title"), "",
+                                             f"{tr('new.tables_filter')} (*.xlsx *.xlsm *.csv)")
         if fs:
             self.tables.setText(";".join(fs))
 
     def split_sheet(self) -> None:
         """Rozbija skoroszyt (jeden arkusz na postać) na osobne pliki i wstawia je jako tabele projektu."""
-        f, _ = QFileDialog.getOpenFileName(self, "Skoroszyt do rozbicia", "", "Skoroszyt Excela (*.xlsx *.xlsm)")
+        f, _ = QFileDialog.getOpenFileName(self, tr("new.split_src"), "", f"{tr('new.split_filter')} (*.xlsx *.xlsm)")
         if not f:
             return
         src = Path(f)
-        d = QFileDialog.getExistingDirectory(self, "Folder na rozbite arkusze", str(src.parent))
+        d = QFileDialog.getExistingDirectory(self, tr("new.split_dst"), str(src.parent))
         if not d:
             return
-        out_dir = Path(d) / f"{src.stem}_arkusze"
+        out_dir = Path(d) / f"{src.stem}{tr('new.split_suffix')}"
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             files = tables.split_workbook(src, out_dir)
         except Exception as e:  # uszkodzony lub zablokowany plik, brak uprawnień
             QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, "Nie udało się rozbić arkusza", str(e))
+            QMessageBox.warning(self, tr("new.split_fail"), str(e))
             return
         QApplication.restoreOverrideCursor()
         self.tables.setText(";".join(str(p) for p in files))
-        QMessageBox.information(self, "Rozbito arkusz",
-                                f"Utworzono {len(files)} plik(ów) w folderze:\n{out_dir}\n\n"
-                                "Wstawiono je jako tabele projektu - usuń z listy te, których nie potrzebujesz.")
+        QMessageBox.information(self, tr("new.split_done_title"), tr("new.split_done", n=len(files), folder=out_dir))
 
     def pick_out(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, "Folder wynikowy")
+        d = QFileDialog.getExistingDirectory(self, tr("new.out"))
         if d:
             self.out.setText(d)
 
     def start(self) -> None:
         tables = [t for t in self.tables.text().split(";") if t]
         if not (self.audio.text() and tables and self.out.text()):
-            QMessageBox.warning(self, "Brakuje danych", "Wskaż nagranie, co najmniej jedną tabelę i folder wynikowy.")
+            QMessageBox.warning(self, tr("new.missing_title"), tr("new.missing"))
             return
         if pipeline.has_project(Path(self.out.text())):
-            ans = QMessageBox.question(self, "W tym folderze jest już projekt",
-                                       "Przetworzenie od nowa zastąpi wyniki, a zapisane decyzje (zatwierdzenia i ręczne "
-                                       "granice) przestaną obowiązywać. Ich kopia zostanie w decisions.old.json.\n\n"
-                                       "Wyeksportowane wcześniej pliki WAV zostaną w folderze, dopóki eksport ich nie "
-                                       "nadpisze.\n\nKontynuować?")
+            ans = QMessageBox.question(self, tr("new.exists_title"), tr("new.exists"))
             if ans != QMessageBox.StandardButton.Yes:
                 return
         self.proc = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONUTF8", "1")
         env.insert("PYTHONUNBUFFERED", "1")
+        env.insert(i18n.ENV, i18n.lang())  # log przetwarzania w języku interfejsu
         self.proc.setProcessEnvironment(env)
         self.proc.setWorkingDirectory(str(ROOT))
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -139,7 +150,7 @@ class NewProjectDialog(QDialog):
             bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace").rstrip()))
         self.proc.finished.connect(self.on_finished)
         self.run_btn.setEnabled(False)
-        self.log.appendPlainText("Start…")
+        self.log.appendPlainText(tr("new.log_start"))
         who = self.who.currentData()
         QSettings("AutoEdit", "AutoEdit").setValue("who", who)
         self.proc.start(sys.executable, ["-m", "autoedit.cli", self.audio.text(), *tables, "-o", self.out.text(),
@@ -151,7 +162,7 @@ class NewProjectDialog(QDialog):
             self.result_dir = Path(self.out.text())
             self.accept()
         else:
-            self.log.appendPlainText(f"Proces zakończył się błędem (kod {code}).")
+            self.log.appendPlainText(tr("new.log_failed", code=code))
 
     def reject(self) -> None:
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
@@ -168,7 +179,7 @@ class ReviewDialog(QDialog):
         self.row = row  # wiersz w tabeli głównej
         self.order: list[int] = []  # wiersz tabeli kandydatów -> indeks w r.candidates
         self._loading = False
-        self.setWindowTitle("Wybór kandydata")
+        self.setWindowTitle(tr("review.title"))
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(int(screen.width() * 0.62), int(screen.height() * 0.78))
 
@@ -184,7 +195,8 @@ class ReviewDialog(QDialog):
         self.state.setStyleSheet("font-size: 15px; font-weight: bold;")
 
         self.cands = QTableWidget(0, 5)
-        self.cands.setHorizontalHeaderLabels(["Podobieństwo", "Start", "Koniec", "Dł. (s)", "Audio / kompletność"])
+        self.cands.setHorizontalHeaderLabels([tr("review.col_score"), tr("common.start"), tr("common.end"),
+                                              tr("review.col_len"), tr("review.col_audio")])
         self.cands.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.cands.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.cands.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -195,17 +207,17 @@ class ReviewDialog(QDialog):
 
         self.wave = Waveform()
         self.wave.changed.connect(self.on_wave)
-        hint = QLabel("Czerwone znaczniki na fali można przeciągać myszą.")
+        hint = QLabel(tr("review.hint"))
         self.sp_start, self.sp_end = QDoubleSpinBox(), QDoubleSpinBox()
         for sp in (self.sp_start, self.sp_end):
             sp.setDecimals(3)
             sp.setSingleStep(0.01)
             sp.setRange(0, 1e5)
             sp.valueChanged.connect(self.on_spin)
-        self.btn_play = QPushButton("▶ Odsłuchaj  (Spacja)")
-        self.btn_ok = QPushButton("✓ Zatwierdź  (Enter)")
-        self.btn_no = QPushButton("✗ Odrzuć  (Del)")
-        self.btn_back = QPushButton("← Wróć do listy  (Esc)")
+        self.btn_play = QPushButton(tr("review.play"))
+        self.btn_ok = QPushButton(tr("review.ok"))
+        self.btn_no = QPushButton(tr("review.no"))
+        self.btn_back = QPushButton(tr("review.back"))
         for b in (self.btn_play, self.btn_ok, self.btn_no, self.btn_back):
             b.setMinimumHeight(44)
         self.btn_play.clicked.connect(self.play)
@@ -219,7 +231,7 @@ class ReviewDialog(QDialog):
         head.addWidget(self.state)
         head.addWidget(self.counter)
         bar = QHBoxLayout()
-        for w in (QLabel("Start"), self.sp_start, QLabel("Koniec"), self.sp_end, hint):
+        for w in (QLabel(tr("common.start")), self.sp_start, QLabel(tr("common.end")), self.sp_end, hint):
             bar.addWidget(w)
         bar.addStretch()
         btns = QHBoxLayout()
@@ -256,11 +268,11 @@ class ReviewDialog(QDialog):
         r, w = self.r, self.win
         w.player.stop()
         pending = [k for k, i in enumerate(w.shown) if w.state_of(w.results[i]) == "pending"]
-        self.counter.setText(f"   do przeglądu: {len(pending)}")
+        self.counter.setText(tr("review.counter", n=len(pending)))
         self.title.setText(r.line.script)
         self.text.setText(r.line.text.upper())
         self.reasons.setText("; ".join(r.reasons))
-        self.state.setText(STATE_LABEL[w.state_of(r)])
+        self.state.setText(state_label(w.state_of(r)))
         self._loading = True
         # fragmenty cudzych kwestii na końcu, żeby nie przysłaniały prawdziwych podejść
         by_score = sorted(range(len(r.candidates)), key=lambda i: (r.candidates[i].inside_other, -r.candidates[i].score))
@@ -271,11 +283,11 @@ class ReviewDialog(QDialog):
             c = r.candidates[i]
             s, e = bounds(c)
             if c.origin == "gap":
-                sim, audio = "-", "propozycja z luki"
+                sim, audio = "-", tr("review.gap")
             else:
                 sim = f"{c.score:.0f}%"
-                gap = "" if c.audio_gap is None else f"luka {c.audio_gap:.1f} / {c.audio_tail_gap:.1f}, "
-                audio = gap + ("kompletna" if c.complete else "niedokończona")
+                gap = "" if c.audio_gap is None else tr("review.audio_gap", a=c.audio_gap, b=c.audio_tail_gap)
+                audio = gap + tr("review.complete" if c.complete else "review.incomplete")
             for col, v in enumerate([sim, f"{s:.2f}", f"{e:.2f}", f"{e - s:.2f}", audio]):
                 self.cands.setItem(k, col, QTableWidgetItem(v))
         rows = min(len(self.order), 6)  # tabela tylko tak wysoka, jak trzeba (do 6 wierszy, potem przewijanie)
@@ -341,7 +353,7 @@ class ReviewDialog(QDialog):
         if self.cand_index() is None:
             return
         if not w.player.play(w.meta["audio"], self.sp_start.value(), self.sp_end.value(), w.meta.get("pad", 0.15)):
-            self.reasons.setText("Brak urządzenia audio lub nieobsługiwany format.")
+            self.reasons.setText(tr("review.no_audio"))
 
     def decide(self, state: str) -> None:
         w, r = self.win, self.r
@@ -359,7 +371,7 @@ class ReviewDialog(QDialog):
         nxt = next((k for k in pend if k > self.row), pend[0] if pend else None)  # dalej, a potem od początku
         if nxt is None:
             self.accept()
-            w.statusBar().showMessage("Nie ma już kwestii do przeglądu.")
+            w.statusBar().showMessage(tr("review.all_done"))
         else:
             self.show_row(nxt)
 
@@ -379,7 +391,8 @@ class MainWindow(QMainWindow):
         self._review: ReviewDialog | None = None
 
         self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Skrypt", "Postać", "Stan", "Podejść", "Najlepsze", "Treść"])
+        self.table.setHorizontalHeaderLabels([tr(f"main.col_{k}") for k in
+                                              ("script", "character", "state", "takes", "best", "text")])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -392,18 +405,18 @@ class MainWindow(QMainWindow):
                                  "border-top: 2px solid #8ab4ff; border-bottom: 2px solid #8ab4ff; }")
 
         self.f_state = QComboBox()
-        self.f_state.addItems(["Wszystkie", "Do przeglądu", "Zatwierdzone", "Odrzucone", "Nie znaleziono"])
+        self.f_state.addItems([tr(f"main.f_{k}") for k in ("all", "pending", "accepted", "rejected", "none")])
         self.f_who = QComboBox()
-        self.f_who.addItems(["Wszystkie", "Tylko NPC (Czy MC = NIE)", "Tylko MC"])
+        self.f_who.addItems([tr("main.f_all"), tr("main.who_npc"), tr("main.who_main")])
         self.f_state.currentIndexChanged.connect(self.fill_table)
         self.f_who.currentIndexChanged.connect(self.fill_table)
         self.summary = QLabel("")
-        self.btn_review = QPushButton("Przeglądaj kolejne do przeglądu →")
+        self.btn_review = QPushButton(tr("main.review_next"))
         self.btn_review.clicked.connect(self.review_next)
-        self.btn_new = QPushButton("＋ Nowy projekt…")
-        self.btn_open = QPushButton("📂 Otwórz wyniki")
-        self.btn_load = QPushButton("Wczytaj projekt…")
-        self.btn_export = QPushButton("⬇ Eksportuj zatwierdzone")
+        self.btn_new = QPushButton(tr("main.new"))
+        self.btn_open = QPushButton(tr("main.open"))
+        self.btn_load = QPushButton(tr("main.load"))
+        self.btn_export = QPushButton(tr("main.export"))
         for b in (self.btn_new, self.btn_open, self.btn_load, self.btn_export, self.btn_review):
             b.setMinimumHeight(38)
         self.btn_export.setMinimumHeight(46)
@@ -418,9 +431,9 @@ class MainWindow(QMainWindow):
         top.addWidget(self.btn_open)
         top.addWidget(self.btn_load)
         top.addSpacing(24)
-        top.addWidget(QLabel("Stan:"))
+        top.addWidget(QLabel(tr("main.state_label")))
         top.addWidget(self.f_state)
-        self.f_who_label = QLabel("Kwestie:")
+        self.f_who_label = QLabel(tr("main.who_label"))
         top.addWidget(self.f_who_label)
         top.addWidget(self.f_who)
         top.addStretch()
@@ -430,14 +443,33 @@ class MainWindow(QMainWindow):
         lay.addLayout(top)
         lay.addWidget(self.table)
         bottom = QHBoxLayout()
-        bottom.addWidget(QLabel("Dwuklik lub Enter na kwestii otwiera wybór kandydata. Zatwierdzone automatycznie "
-                                "i nie znalezione też można otworzyć i sprawdzić."))
+        bottom.addWidget(QLabel(tr("main.hint")))
         bottom.addStretch()
         bottom.addWidget(self.btn_export)
         lay.addLayout(bottom)
         self.setCentralWidget(central)
         self.statusBar().addPermanentWidget(self.summary)
-        self.statusBar().showMessage("Nowy projekt lub Otwórz wynik z menu Projekt.")
+        self.statusBar().showMessage(tr("main.welcome"))
+        self._language_menu()
+
+    def _language_menu(self) -> None:
+        """Menu „Język / Language”: nazwa dwujęzyczna, żeby dało się ją znaleźć w każdym języku. Zmiana po restarcie."""
+        menu = self.menuBar().addMenu(tr("lang.menu"))
+        group = QActionGroup(self)
+        current = i18n.lang()
+        for code, name in i18n.LANGS.items():
+            act = menu.addAction(name)
+            act.setCheckable(True)
+            act.setChecked(code == current)
+            act.triggered.connect(lambda _=False, c=code: self.set_language(c))
+            group.addAction(act)
+
+    def set_language(self, code: str) -> None:
+        settings = QSettings("AutoEdit", "AutoEdit")
+        if settings.value("lang") == code or (settings.value("lang") is None and code == i18n.lang()):
+            return
+        settings.setValue("lang", code)
+        QMessageBox.information(self, tr("lang.restart_title", code), tr("lang.restart", code))
 
     # ---------- projekt ----------
     def new_project(self) -> None:
@@ -456,14 +488,12 @@ class MainWindow(QMainWindow):
         """Wczytanie wcześniejszego wyniku: wskazuje się folder wynikowy podany przy tworzeniu projektu."""
         settings = QSettings("AutoEdit", "AutoEdit")
         start = settings.value("last_results_dir", str(ROOT / "output"))
-        d = QFileDialog.getExistingDirectory(self, "Wczytaj projekt - wskaż folder wynikowy", str(start))
+        d = QFileDialog.getExistingDirectory(self, tr("main.load_title"), str(start))
         if not d:
             return
         folder = Path(d).parent if Path(d).name == pipeline.WORK_DIR else Path(d)
         if not pipeline.has_project(folder):
-            QMessageBox.warning(self, "To nie jest wynik AutoEdit",
-                                f"W folderze:\n{folder}\n\nnie ma projektu AutoEdit.\n\n"
-                                "Wskaż folder wynikowy podany przy tworzeniu projektu.")
+            QMessageBox.warning(self, tr("main.not_project_title"), tr("main.not_project", folder=folder))
             return
         self.load(folder)
 
@@ -471,7 +501,7 @@ class MainWindow(QMainWindow):
         try:
             self.meta, self.results = pipeline.load_project(out_dir)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "Nie można wczytać", f"{out_dir}\n\n{e}")
+            QMessageBox.critical(self, tr("main.load_fail"), f"{out_dir}\n\n{e}")
             return
         self.out_dir = out_dir
         self.work = pipeline.work_dir(out_dir)
@@ -487,7 +517,7 @@ class MainWindow(QMainWindow):
         role = f" ({tables.ROLE_LABEL[who]})" if who else ""
         self.setWindowTitle(f"AutoEdit - {out_dir.name}{role}")
         self.fill_table()
-        self.statusBar().showMessage(f"Wczytano {len(self.results)} kwestii.")
+        self.statusBar().showMessage(tr("main.loaded", n=len(self.results)))
 
     def save_decisions(self) -> None:
         if self.work:
@@ -557,7 +587,7 @@ class MainWindow(QMainWindow):
         st = self.state_of(r)
         texts = [c for c in r.candidates if c.origin == "text" and c.score >= 70 and not c.inside_other]
         best = f"{max(c.score for c in texts):.0f}%" if texts else ""
-        vals = [r.line.script, r.line.character, STATE_LABEL[st], str(len(texts)) if texts else "", best, r.line.text]
+        vals = [r.line.script, r.line.character, state_label(st), str(len(texts)) if texts else "", best, r.line.text]
         for col, v in enumerate(vals):
             it = QTableWidgetItem(v)
             it.setBackground(STATE_COLOR[st])
@@ -568,8 +598,7 @@ class MainWindow(QMainWindow):
         who = self.meta.get("who")
         mine = self.results if who else [r for r in self.results if not r.line.is_main]
         counts = {k: sum(self.state_of(r) == k for r in mine) for k in ("accepted", "pending", "rejected", "none")}
-        self.summary.setText(f"{tables.ROLE_LABEL[who or 'npc']}: zatwierdzone {counts['accepted']} · do przeglądu {counts['pending']} · "
-                             f"odrzucone {counts['rejected']} · nie znaleziono {counts['none']}   ")
+        self.summary.setText(tr("main.summary", role=tables.ROLE_LABEL[who or "npc"], **counts))
 
     # ---------- przegląd ----------
     def open_review(self, *_) -> None:
@@ -587,7 +616,7 @@ class MainWindow(QMainWindow):
                 self.table.selectRow(k)
                 self.open_review()
                 return
-        self.statusBar().showMessage("Nie ma kwestii do przeglądu w bieżącym widoku.")
+        self.statusBar().showMessage(tr("main.none_in_view"))
 
     def export_accepted(self) -> None:
         if not self.results:
@@ -601,28 +630,28 @@ class MainWindow(QMainWindow):
                 continue
             items.append((r.line.script, sel[1], sel[2]))
         if not items:
-            QMessageBox.information(self, "Eksport", "Brak zatwierdzonych kwestii.")
+            QMessageBox.information(self, tr("export.title"), tr("export.nothing"))
             return
         out = self.out_dir
         existing = [n for n, *_ in items if (out / f"{export.safe_name(n)[0]}.wav").exists()]
         overwrite = False
         if existing:
-            ans = QMessageBox.question(self, "Pliki już istnieją",
-                                       f"{len(existing)} plików o tych nazwach już jest w folderze. Nadpisać?\n"
-                                       "Nie = pominąć istniejące.",
+            ans = QMessageBox.question(self, tr("export.exists_title"), tr("export.exists", n=len(existing)),
                                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             overwrite = ans == QMessageBox.StandardButton.Yes
         notes = export.export_selected(items, Path(self.meta["audio"]), out, self.meta.get("pad", 0.15), overwrite)
-        good = lambda v: v.startswith("ok") or v.startswith("zmieniono")  # noqa: E731
-        skipped = [f"{k}: {v}" for k, v in notes.items() if not good(v)]
-        msg = f"Zapisano {sum(good(v) for v in notes.values())} z {len(items)} plików do:\n{out}"
+        good = lambda v: v.startswith("ok") or v.startswith("zmieniono")  # noqa: E731  (komunikaty export.py)
+        skipped = [f"{k}: {export_note(v)}" for k, v in notes.items() if not good(v)]
+        msg = tr("export.done", ok=sum(good(v) for v in notes.values()), n=len(items), folder=out)
         if skipped:
-            msg += "\n\nPominięto:\n" + "\n".join(skipped[:15])
-        QMessageBox.information(self, "Eksport", msg)
+            msg += f"\n\n{tr('export.skipped')}\n" + "\n".join(skipped[:15])
+        QMessageBox.information(self, tr("export.title"), msg)
 
 
 def main() -> None:
     app = QApplication(sys.argv)
+    saved = QSettings("AutoEdit", "AutoEdit").value("lang")
+    i18n.set_lang(saved if saved in i18n.LANGS else i18n.system_lang())
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_dir():

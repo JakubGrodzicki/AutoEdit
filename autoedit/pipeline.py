@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import export, nonverbal, tables, transcribe
+from .i18n import tr
 from .matching import MatchConfig, best_path, finalize, find_candidates
 from .models import Candidate, Line, LineResult
 
@@ -93,38 +94,38 @@ def run(audio: Path, table_files: list[Path], out_dir: Path, cache_dir: Path, cf
         try:
             chosen = tables.select_role(lines, who)
         except ValueError as e:
-            log(f"BŁĄD: {e}")
+            log(tr("pipe.error", e=e))
             raise SystemExit(1) from e
         if who == "npc" and not any(l.is_main for l in lines):
-            log("Arkusz nie oznacza kwestii MC, biorę wszystkie kwestie.")
+            log(tr("pipe.no_mc"))
         else:
             other = tables.ROLE_LABEL["main" if who == "npc" else "npc"]
-            log(f"Nagranie aktora {tables.ROLE_LABEL[who]}: pominięto {len(lines) - len(chosen)} kwestii {other}")
+            log(tr("pipe.role", role=tables.ROLE_LABEL[who], n=len(lines) - len(chosen), other=other))
         lines = chosen
-    log(f"Kwestie: {len(lines)} ({sum(l.kind != 'speech' for l in lines)} niewerbalnych/głosowych)")
+    log(tr("pipe.lines", n=len(lines), nv=sum(l.kind != "speech" for l in lines)))
     for name, idxs in tables.duplicate_scripts(lines).items():
-        log(f"UWAGA: nazwa skryptu '{name}' powtarza się w wierszach {idxs}")
+        log(tr("pipe.duplicate", name=name, idxs=idxs))
 
     wav16 = transcribe.prepare_audio(audio, cache_dir)
     hint = transcribe.build_hint(lines) if use_hint else None
     from . import device
-    device.on_warning(lambda m: m.startswith("UWAGA") and log(m))  # ostrzeżenie o CPU trafia też do logu GUI
-    log("Transkrypcja (cache jeśli już była)...")
+    device.on_warning(log)  # ostrzeżenia o CPU trafiają też do logu GUI
+    log(tr("pipe.transcribe"))
     words = transcribe.transcribe(wav16, cache_dir, hint=hint,
                                   progress=lambda t, total: log(f"  {t / 60:.1f}/{total / 60:.1f} min"))
-    log(f"Słów: {len(words)}")
+    log(tr("pipe.words", n=len(words)))
     (work / "meta.json").write_text(json.dumps({
         "audio": str(audio.resolve()), "tables": [str(Path(t).resolve()) for t in table_files], "pad": pad, "who": who,
     }, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    log("Dopasowanie...")
+    log(tr("pipe.match"))
     stream, cands = find_candidates(lines, words, cfg)
     best_path(cands, cfg)
     audio16 = None
     if do_align:
         from .align import Aligner, refine_all
         audio16 = transcribe.load_audio16(wav16)
-        log("Forced alignment kandydatów...")
+        log(tr("pipe.align"))
         refine_all(Aligner(), audio16, lines, cands, cfg.review_score)
     results = finalize(lines, cands, cfg)
     if audio16 is not None:
@@ -137,5 +138,5 @@ def run(audio: Path, table_files: list[Path], out_dir: Path, cache_dir: Path, cf
     save_state(results, work / "project.json")
     archive_decisions(work)
     counts = {s: sum(r.status == s for r in results) for s in ("auto", "przegląd", "brak")}
-    log(f"Gotowe: {counts}")
+    log(tr("pipe.done", auto=counts["auto"], review=counts["przegląd"], missing=counts["brak"]))
     return results

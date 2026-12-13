@@ -249,6 +249,7 @@ if ($SkipTest) {
 } else {
     Step 'Test środowiska: Whisper i wav2vec2 w jednym procesie (GPU lub CPU)'
     $env:HF_HUB_OFFLINE = '1'
+    $env:AUTOEDIT_LANG = 'pl'  # komunikaty instalatora są po polsku, a ostrzeżenie o CPU wyłapujemy po słowie UWAGA
     # Windows PowerShell 5.1 traktuje tekst na stderr (ostrzeżenia torch) jak błąd, więc na czas testu go łagodzimy.
     $ErrorActionPreference = 'Continue'
     $out = & $VenvPy (Join-Path $PSScriptRoot 'scripts\smoke_gpu.py') 2>&1 | ForEach-Object { "$_" } | Out-String
